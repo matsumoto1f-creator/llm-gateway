@@ -1,0 +1,48 @@
+version: "1"
+
+providers:
+  anthropic:
+    requests_per_minute: 600
+    tokens_per_minute: 200000
+    max_concurrent: 32
+  anthropic-secondary:
+    requests_per_minute: 300
+    tokens_per_minute: 100000
+    max_concurrent: 16
+
+models:
+  claude-opus-5:
+    provider: anthropic
+    tier: frontier
+    max_output_tokens: 8192
+    pricing: {input_per_mtok: 5.0, output_per_mtok: 25.0}
+  claude-sonnet-5:
+    provider: anthropic
+    tier: frontier
+    max_output_tokens: 8192
+    pricing: {input_per_mtok: 2.0, output_per_mtok: 10.0}
+  claude-haiku-4-5:
+    provider: anthropic-secondary
+    tier: fast
+    max_output_tokens: 4096
+    pricing: {input_per_mtok: 1.0, output_per_mtok: 5.0}
+
+# Chains are per TIER, so retiring one model does not mean rewriting every chain.
+fallback:
+  frontier: [claude-opus-5, claude-sonnet-5, claude-haiku-4-5]
+  fast: [claude-haiku-4-5]
+
+teams:
+  research:
+    api_key: key-research
+    limits: {requests_per_minute: 60, tokens_per_minute: 50000, max_concurrent: 8, daily_budget_usd: 50.0}
+  batch-jobs:
+    api_key: key-batch
+    limits: {requests_per_minute: 300, tokens_per_minute: 400000, max_concurrent: 24, daily_budget_usd: 200.0}
+  # Structured extraction: a different model returns a different shape, so a hard
+  # failure is preferable to a quiet substitution.
+  extraction:
+    api_key: key-extraction
+    allow_fallback: false
+    allowed_models: [claude-sonnet-5]
+    limits: {requests_per_minute: 120, tokens_per_minute: 80000, daily_budget_usd: 30.0}

@@ -1,0 +1,32 @@
+[project]
+name = "llm-gateway"
+version = "0.1.0"
+description = "An LLM API gateway that admits requests against a cost it cannot know yet, and refuses to amplify the outages it is meant to absorb."
+requires-python = ">=3.11"
+# Core install runs the whole thing offline: in-memory limiter, deterministic clock,
+# fixture providers. Redis and the HTTP surface are extras, because a gateway you
+# cannot demonstrate without infrastructure does not get demonstrated.
+dependencies = [
+    "pydantic>=2.7",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+api = ["fastapi>=0.110", "uvicorn>=0.29"]
+redis = ["redis>=5.0"]
+anthropic = ["anthropic>=1.0.0"]
+dev = ["pytest>=8.0", "pytest-asyncio>=0.23"]
+
+[project.scripts]
+gateway = "llm_gateway.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/llm_gateway"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
