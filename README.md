@@ -1,7 +1,11 @@
 # llm-gateway
 
-An API gateway for LLM traffic that admits requests against a cost it cannot know
-yet, and refuses to amplify the outages it exists to absorb.
+An API gateway for LLM traffic. **Admission is a continuous lever, not a bit — and a
+refusal is only as honest as the ledger behind it.**
+
+The cost of a request *is* knowable at admission: `max_tokens` plus input tokens
+bounds it exactly, before a byte is generated. The bound is known and **loose**, and
+admission's whole job is choosing where on that looseness to sit.
 
 Runs entirely offline — deterministic fixtures, an injected clock, no Redis, no Docker,
 no API key.
@@ -165,27 +169,47 @@ combination is a time series held forever. Values beyond a declared budget fold 
 
 ---
 
-## How the design got here
+## How the design got here, and what a review of the shipped code found
 
-The first version of this project was built around two different claims: that
-concurrent requests blow a shared budget (TOCTOU), and that retry-plus-fallback
-amplifies outages by a measurable multiplier. Both were stress-tested by five
-adversarial reviews before a line of the gateway was written, and both were largely
-demolished:
+**Before any code**, the design was stress-tested by five adversarial reviews, and the
+original thesis was largely demolished. Concurrent budget overshoot is bounded by
+*concurrency × max-cost-per-request* — roughly 0.4% of a monthly cap, rounding error.
+"Reserve then settle" is authorization-and-capture: the credit card, not an invention.
+And most damagingly, **both planned measurements were free parameters of the fixture** —
+a simulation where you choose the traffic and the limits reports your own choices back.
 
-- Concurrent budget overshoot is bounded by *concurrency × max-cost-per-request* —
-  roughly 0.4% of a monthly cap. Rounding error, not a finding.
-- "Reserve then settle" is authorization-and-capture. That is the credit card, not an
-  invention.
-- Most damagingly: **both planned measurements were free parameters of the fixture.**
-  A simulation where you choose the traffic and the limits reports your own choices
-  back at you.
-
-What survived is what this project is now built on, and the constraint that came out
-of it is the reason the demonstrations look the way they do: *measure only what theory
+That produced the constraint the demonstrations are built on: *measure only what theory
 or arithmetic determines independently of the simulation*. `OTPM ÷ max_tokens` is
-division. The utilisation loss from pessimistic reservation is a property of the output
-distribution. Neither is a number chosen to make a point.
+division. Utilisation loss under pessimistic reservation is a property of the output
+distribution.
+
+**Then the same review was pointed at the shipped code, and found six defects that
+seventy green tests did not.** All were confirmed by running it, and all are fixed:
+
+| defect | why it mattered |
+|---|---|
+| `reap()` refunded an abandoned reservation and charged nothing | A client disconnect — the case where the provider most likely *did* generate and bill — credited the team. Now charged at a stated `orphan_charge`. |
+| `UpstreamError` carried no usage; every raise site raised before token accounting | `wasted_usd` was **identically zero**. The docstring claimed failures cost money; the code could not produce it. Errors now carry billed usage. |
+| `assert wasted_usd >= 0.0` | A **tautology**, on a path where the value was always 0.0. Replaced by a parametrised test across three billing modes — including a `refused` arm, because inflating every failure into money is the opposite error. |
+| `Budget.roll()` never reset `spend_usd` | `daily_budget_usd` was a **lifetime** cap that happened to zero on restart. Invisible in every test; permanently strands a team in production. |
+| the histogram's top bucket was 60s | 1000 requests at 200s and a 94%-healthy-with-6%-tail-at-300s population **both reported p95 = 60.0**. A meltdown and a healthy service were indistinguishable. Buckets extended and saturation is now reported. |
+| `Request.stream` declared, consumed nowhere | A claim of capability the code did not have. Removed rather than faked. |
+
+And the finding about the project rather than about gateways: the fixture computed
+`input_tokens = len(prompt) // 4` — **the exact expression the router uses as its
+estimator**. Estimation error was zero by construction, failures cost zero by
+construction, so the ledger reconciled perfectly in every scenario the harness could
+generate. The green suite proved nothing about the claim.
+
+That earns the first lesson its complement:
+
+> Do not measure what your fixture parameterises —
+> **and your fixture must be able to produce the error before its absence is evidence.**
+
+The fixture now has a `token_skew` (ASCII 1.0, templated 1.35, CJK 1.9) so the
+estimator can be wrong about input at all, and a `failure_billing` mode so a failed
+attempt can cost something. Both are declared as *modelled semantics of the fixture*,
+never as a claim about any vendor's policy.
 
 ---
 
@@ -210,10 +234,11 @@ src/llm_gateway/
   more than one: two workers each admit against their own view and the cap is
   effectively doubled. A Redis backend is the fix and the interface is shaped for it,
   but shipping it untested would be worse than naming it.
-- No streaming. Streaming makes HTTP status a lie — a response that returns 200 and
-  dies mid-stream reads as a success, so error rates read near zero during exactly the
-  incident you care about. Handling it properly means settling from the stream's end
-  rather than its start, and that is the most valuable thing missing.
+- No streaming, and the field that pretended otherwise has been removed. Streaming
+  makes HTTP status a lie — a response that returns 200 and dies mid-stream reads as a
+  success, so error rates read near zero during exactly the incident you care about.
+  It also moves settlement: a unary call's return is *first-token* time, not
+  completion. This is the most valuable thing missing.
 - Prompt caching is priced but not modelled as a feedback loop. Cache hit rates depend
   on the gateway's own scheduling, so cost is partly a function of its admission
   decisions — genuinely interesting and not attempted here.

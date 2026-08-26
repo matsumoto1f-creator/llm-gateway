@@ -144,8 +144,15 @@ class Router:
                     actual_output = response.usage.output_tokens
                     failed = False
                 except UpstreamError as exc:
-                    attempts.append(AttemptRecord(model_name, provider, False, str(exc), 0.0))
-                    self.resilience.record(provider, success=False, cost_usd=0.0,
+                    # A failed attempt is not free. The provider may have prefilled the
+                    # input or generated a response that was lost in transit, and a
+                    # ledger that records every failure as $0 under-counts precisely
+                    # during an incident — always in the safe-looking direction.
+                    actual_cost = exc.usage.cost_usd
+                    actual_output = exc.usage.output_tokens
+                    attempts.append(AttemptRecord(model_name, provider, False, str(exc),
+                                                  actual_cost))
+                    self.resilience.record(provider, success=False, cost_usd=actual_cost,
                                            is_rate_limit=exc.status == 429)
                     self.metrics.inc("gateway_attempts_total", outcome="error",
                                      provider=provider, model=model_name)

@@ -12,6 +12,15 @@ Read README.md first.
 
 ## Lab notes (what not to try)
 
+- **Your fixture must be able to PRODUCE the error before its absence is evidence.**
+  The fixture computed `input_tokens = len(prompt)//4` — the router's exact estimator —
+  so estimation error was zero by construction and 70 green tests proved nothing about
+  the ledger. `token_skew` and `failure_billing` exist so the harness can generate the
+  divergence it claims to measure.
+- **A ledger defect always drifts in the safe-looking direction.** Abandoned
+  reservations refunded to zero, failures cost zero, the daily cap never rolled. Every
+  one made the gateway look more correct than it was. When auditing this code, ask
+  what would happen if the number were wrong — not whether the test passes.
 - **Do not measure something your own fixture parameterises.** The original thesis had
   two headline numbers that were both free parameters of the simulation — a demo that
   reports your own choices back at you. Measure what arithmetic or theory fixes

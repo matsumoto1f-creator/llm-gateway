@@ -95,7 +95,11 @@ class Request(BaseModel):
     max_tokens: int = 1024
     priority: Priority = "interactive"
     request_id: str = ""
-    stream: bool = False
+    # NOTE: streaming is deliberately NOT modelled. It was a declared field that
+    # nothing consumed, which is a claim of capability the code does not have.
+    # Doing it properly means settling from the stream's END rather than its start —
+    # a unary call's return is first-token time — and treating a 200 that dies
+    # mid-stream as the failure it is. See README, "Known gaps".
 
 
 class Usage(BaseModel):

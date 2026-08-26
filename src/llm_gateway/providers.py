@@ -36,11 +36,15 @@ class UpstreamError(RuntimeError):
     conflating them is how a broken request becomes a load test."""
 
     def __init__(self, message: str, *, retryable: bool, status: int = 500,
-                 retry_after_s: float | None = None) -> None:
+                 retry_after_s: float | None = None, usage: "Usage | None" = None) -> None:
         super().__init__(message)
         self.retryable = retryable
         self.status = status
         self.retry_after_s = retry_after_s
+        # What the provider billed for the attempt that failed. Without this the
+        # gateway's ledger records every failure as free, which is wrong in the
+        # safe-looking direction and precisely when it matters most.
+        self.usage = usage or Usage()
 
 
 @dataclass
@@ -87,6 +91,18 @@ class FixtureUpstream:
     outages: list[tuple[float, float]] = field(default_factory=list)
     # Fraction of calls that fail for unrelated reasons, even when healthy.
     error_rate: float = 0.0
+    # How a failed call is billed. These are MODELLED SEMANTICS for the fixture, not
+    # a claim about any vendor's policy — the point is that the gateway's ledger must
+    # be correct under any of them, not that one of them is real.
+    #   refused    nothing generated, nothing billed
+    #   prefilled  input billed, no output
+    #   orphaned   fully generated and billed, response lost in transit
+    failure_billing: str = "prefilled"
+    # Multiplier on the gateway's own input estimate. The gateway estimates
+    # len(prompt)//4; real tokenisers disagree with that by a lot on non-ASCII text.
+    # Without this the fixture and the estimator share one expression and estimation
+    # error is zero by construction — the instrument cannot see the thing it measures.
+    token_skew: float = 1.0
     _window: _Window = field(default_factory=_Window)
     _inflight: int = 0
     calls: int = 0
@@ -99,6 +115,18 @@ class FixtureUpstream:
     def _in_outage(self, now: float) -> bool:
         return any(start <= now < end for start, end in self.outages)
 
+    def _billed_on_failure(self, model: ModelSpec, prompt: str, max_tokens: int) -> Usage:
+        """What a failed attempt cost. See `failure_billing`."""
+        if self.failure_billing == "refused":
+            return Usage()
+        input_tokens = max(1, int(len(prompt) // 4 * self.token_skew))
+        if self.failure_billing == "prefilled":
+            return Usage(input_tokens=input_tokens,
+                         cost_usd=model.pricing.cost(input_tokens, 0))
+        output_tokens = max(1, max_tokens // 3)
+        return Usage(input_tokens=input_tokens, output_tokens=output_tokens,
+                     cost_usd=model.pricing.cost(input_tokens, output_tokens))
+
     def call(self, model: ModelSpec, prompt: str, max_tokens: int) -> UpstreamResponse:
         now = self.clock.now()
         self._window.roll(now)
@@ -106,7 +134,8 @@ class FixtureUpstream:
 
         if self._in_outage(now):
             self.rejections += 1
-            raise UpstreamError(f"{self.name} unavailable", retryable=True, status=503)
+            raise UpstreamError(f"{self.name} unavailable", retryable=True, status=503,
+                                usage=self._billed_on_failure(model, prompt, max_tokens))
 
         if self._inflight >= self.spec.max_concurrent:
             self.rejections += 1
@@ -132,9 +161,10 @@ class FixtureUpstream:
         seed = f"{self.name}:{self.calls}"
         if self.error_rate and _draw("err", seed) < self.error_rate:
             self.rejections += 1
-            raise UpstreamError(f"{self.name} internal error", retryable=True, status=500)
+            raise UpstreamError(f"{self.name} internal error", retryable=True, status=500,
+                                usage=self._billed_on_failure(model, prompt, max_tokens))
 
-        input_tokens = max(1, len(prompt) // 4)
+        input_tokens = max(1, int(len(prompt) // 4 * self.token_skew))
         # Output length is drawn, not chosen. This is the entire problem: the gateway
         # has to decide whether to admit this request before this number exists.
         output_tokens = max(1, int(max_tokens * (0.15 + 0.85 * _draw("out", seed) ** 2)))

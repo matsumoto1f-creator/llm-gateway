@@ -108,6 +108,7 @@ class Budget:
     max_concurrent: int
 
     window_started: float = 0.0
+    day_started: float = 0.0
     tokens_reserved: int = 0
     tokens_settled: int = 0
     spend_usd: float = 0.0
@@ -123,6 +124,14 @@ class Budget:
             # Only the settled portion clears with the window. Outstanding
             # reservations belong to requests that are still running.
             self.tokens_settled = 0
+        # The DAILY cap has its own period. Without this it never resets and
+        # `daily_budget_usd` is a lifetime cap that happens to zero on restart —
+        # which looks fine in every test and strands a team permanently in
+        # production.
+        if now - self.day_started >= 86_400.0:
+            self.day_started = now
+            self.spend_usd = 0.0
+            self.wasted_usd = 0.0
 
     @property
     def tokens_committed(self) -> int:
@@ -139,15 +148,21 @@ class AdmissionController:
     """Decides how much of a request to admit."""
 
     def __init__(self, clock: Clock, lease_s: float = DEFAULT_LEASE_S,
-                 min_useful_tokens: int = MIN_USEFUL_OUTPUT_TOKENS) -> None:
+                 min_useful_tokens: int = MIN_USEFUL_OUTPUT_TOKENS,
+                 orphan_charge: float = 0.5) -> None:
         self._clock = clock
         self._lease_s = lease_s
+        # Fraction of an abandoned reservation charged as waste. Not 1.0, because the
+        # request may have been refused before generation; not 0.0, because it may
+        # have been fully generated. A stated, tunable assumption beats a silent zero.
+        self._orphan_charge = orphan_charge
         self._min_useful = min_useful_tokens
         self._budgets: dict[str, Budget] = {}
         self._open: dict[str, Reservation] = {}
 
     def register(self, team_id: str, budget: Budget) -> None:
         budget.window_started = self._clock.now()
+        budget.day_started = self._clock.now()
         self._budgets[team_id] = budget
 
     def budget(self, team_id: str) -> Budget:
@@ -272,6 +287,11 @@ class AdmissionController:
             budget = self._budgets[reservation.team_id]
             budget.tokens_reserved -= reservation.tokens
             budget.spend_usd -= reservation.cost_usd
+            # An abandoned reservation is NOT free. A client disconnect or a crashed
+            # worker is exactly the case where the provider most likely did generate
+            # and bill, so releasing it silently credits the team for work that
+            # happened. Charge it, conservatively, and keep it visible.
+            budget.wasted_usd += reservation.cost_usd * self._orphan_charge
             budget.inflight = max(0, budget.inflight - 1)
             budget.reaped += 1
             reservation.settled = True

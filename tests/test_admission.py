@@ -195,6 +195,49 @@ def test_unsettled_reservations_leak_capacity_until_reaped():
     assert ac.budget("t").reaped == 5
 
 
+def test_an_abandoned_reservation_is_charged_not_credited():
+    """The defect: reap() released the reservation AND refunded its spend, with no
+    offsetting charge — so an abandoned $1.00 reservation settled to spend 0.00 and
+    wasted 0.00. A client disconnect is the case where the provider most likely DID
+    generate and bill, and the gateway credited the team for it."""
+    ac = controller(otpm=1_000_000, usd=1000.0, lease_s=60)
+    ac.admit("t", "m", 40_000, PRICE_OUT)          # a $1.00 reservation
+    ac._clock.advance(200)
+    ac.reap()
+
+    budget = ac.budget("t")
+    assert budget.reaped == 1
+    assert budget.wasted_usd > 0.0, "an abandoned reservation must not be free"
+    assert budget.dollars_available() < budget.daily_budget_usd
+
+
+def test_the_daily_budget_actually_rolls():
+    """The defect: Budget.roll() cleared only tokens_settled, so spend_usd never
+    reset. `daily_budget_usd` was a LIFETIME cap that happened to zero on restart —
+    invisible in every test and permanently stranding a team in production."""
+    ac = controller(otpm=1_000_000, usd=100.0)
+    admitted = ac.admit("t", "m", 10_000, PRICE_OUT)
+    ac.settle(admitted.reservation.id, 10_000, 0.25)
+    assert ac.budget("t").spend_usd == pytest.approx(0.25)
+
+    ac._clock.advance(86_401)
+    ac.budget("t").roll(ac._clock.now())
+    assert ac.budget("t").spend_usd == 0.0
+    assert ac.budget("t").wasted_usd == 0.0
+
+
+def test_the_minute_window_does_not_reset_the_daily_cap():
+    """The two periods are different. Rolling the dollar cap every minute would make
+    the budget meaningless."""
+    ac = controller(otpm=1_000_000, usd=100.0)
+    admitted = ac.admit("t", "m", 10_000, PRICE_OUT)
+    ac.settle(admitted.reservation.id, 10_000, 0.25)
+
+    ac._clock.advance(61)
+    ac.budget("t").roll(ac._clock.now())
+    assert ac.budget("t").spend_usd == pytest.approx(0.25)
+
+
 def test_reaping_does_not_touch_a_live_reservation():
     ac = controller(lease_s=120)
     ac.admit("t", "m", 10_000, PRICE_OUT)

@@ -139,6 +139,35 @@ def test_known_labels_are_never_folded():
     assert metrics.counter_value("requests", team="research") == 50
 
 
+def test_a_meltdown_is_distinguishable_from_a_healthy_tail():
+    """The defect: the top bucket was 60s, so 1000 requests at 200s and a population
+    that is 94% healthy with a 6% tail at 300s BOTH reported p95 = 60.0. A meltdown
+    and a healthy service looked identical."""
+    def p95(values):
+        m = Metrics()
+        for v in values:
+            m.observe("d", v)
+        return m.histogram("d").quantile(0.95)
+
+    meltdown = p95([200.5] * 1000)
+    healthy_with_tail = p95([1.0] * 940 + [300.0] * 60)
+    ordinary = p95([40.5] * 1000)
+
+    assert len({round(meltdown), round(healthy_with_tail), round(ordinary)}) == 3
+
+
+def test_saturation_is_reported_so_a_floor_is_not_read_as_a_measurement():
+    m = Metrics()
+    for _ in range(100):
+        m.observe("d", 5_000.0)          # beyond every finite bucket
+    assert m.histogram("d").saturated is True
+
+    clean = Metrics()
+    for _ in range(100):
+        clean.observe("d", 1.0)
+    assert clean.histogram("d").saturated is False
+
+
 def test_quantiles_on_an_empty_histogram_are_zero_not_an_error():
     assert Metrics().histogram("nothing").quantile(0.99) == 0.0
 

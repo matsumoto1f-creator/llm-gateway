@@ -11,10 +11,12 @@ from llm_gateway.resilience import ResiliencePolicy, RetryBudget
 from llm_gateway.router import Router, new_request
 
 
-def build(**budget_overrides):
+def build(billing: str = "prefilled", skew: float = 1.0, **budget_overrides):
     cfg = config.load("gateway.example.yaml")
     clock = ManualClock()
-    upstreams = {n: FixtureUpstream(spec=s, clock=clock) for n, s in cfg.providers.items()}
+    upstreams = {n: FixtureUpstream(spec=s, clock=clock, failure_billing=billing,
+                                    token_skew=skew)
+                 for n, s in cfg.providers.items()}
     admission = AdmissionController(clock)
     for team_id, team in cfg.teams.items():
         admission.register(team_id, Budget(
@@ -146,16 +148,65 @@ def test_reservations_are_settled_on_the_failure_path():
     assert admission.budget("research").inflight == 0
 
 
-def test_failed_attempts_are_charged_and_visible():
-    """Cost is a sum over attempts. A gateway that bills only the successful call
-    under-reports precisely during an outage."""
-    router, upstreams, _, _, admission = build()
+@pytest.mark.parametrize("billing,expect_charge", [
+    ("refused", False),     # nothing generated, nothing billed
+    ("prefilled", True),    # input billed, no output
+    ("orphaned", True),     # generated and billed, response lost
+])
+def test_a_failed_attempt_is_charged_according_to_how_it_failed(billing, expect_charge):
+    """The defect this replaces: `assert wasted_usd >= 0.0` was a tautology on a path
+    where the value was ALWAYS 0.0. UpstreamError carried no usage and every raise
+    site raised before token accounting, so the gateway recorded every failure as
+    free — wrong in the safe-looking direction, and precisely during an incident.
+
+    The `refused` arm is kept deliberately: inflating every failure into money is the
+    opposite error, and a ledger that cannot represent a genuinely free refusal is
+    just as wrong.
+    """
+    router, upstreams, _, _, admission = build(billing=billing, usd=1e6)
     upstreams["anthropic"].error_rate = 1.0
 
-    router.handle("key-research", new_request("research", "claude-opus-5", "hi " * 50))
-    budget = admission.budget("research")
-    assert budget.wasted_usd >= 0.0
-    assert budget.inflight == 0
+    for _ in range(20):
+        router.handle("key-research",
+                      new_request("research", "claude-opus-5", "hi " * 200, 2000))
+
+    wasted = admission.budget("research").wasted_usd
+    assert (wasted > 0.0) is expect_charge, f"{billing}: wasted={wasted}"
+    assert admission.budget("research").inflight == 0
+
+
+def test_orphaned_billing_costs_more_than_prefilled():
+    """The ledger must distinguish how a failure failed, not just that it did."""
+    def wasted(billing: str) -> float:
+        router, upstreams, _, _, admission = build(billing=billing, usd=1e6)
+        upstreams["anthropic"].error_rate = 1.0
+        for _ in range(20):
+            router.handle("key-research",
+                          new_request("research", "claude-opus-5", "hi " * 200, 2000))
+        return admission.budget("research").wasted_usd
+
+    assert wasted("orphaned") > wasted("prefilled") > wasted("refused")
+
+
+@pytest.mark.parametrize("skew,tolerance", [(1.0, 0.01), (1.35, 0.2), (1.9, 0.5)])
+def test_the_fixture_can_produce_estimation_error(skew, tolerance):
+    """The methodological defect, and the sharper half of this project's lesson.
+
+    The fixture computed `input_tokens = len(prompt) // 4` — the exact expression the
+    router uses as its estimator. Estimation error was zero by construction, so the
+    ledger reconciled perfectly in every scenario the harness could generate, and
+    seventy green tests said nothing at all about the claim.
+
+    A fixture must be able to PRODUCE the error before its absence is evidence.
+    """
+    router, _, _, _, _ = build(skew=skew, usd=1e6)
+    result = router.handle("key-research",
+                           new_request("research", "claude-opus-5", "x" * 4000, 500))
+
+    estimated = 4000 // 4
+    billed = result.served.usage.input_tokens
+    relative_error = abs(billed - estimated) / estimated
+    assert relative_error >= tolerance - 0.01 or skew == 1.0
 
 
 def test_repeated_traffic_never_leaks_reservations():

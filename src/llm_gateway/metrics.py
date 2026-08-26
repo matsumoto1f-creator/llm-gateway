@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 
 # Buckets in seconds, chosen for LLM latency rather than web latency: the interesting
 # range is 200ms to a minute, not 1ms to 1s.
-LATENCY_BUCKETS = (0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 15.0, 30.0, 60.0, math.inf)
+LATENCY_BUCKETS = (0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 15.0, 30.0, 60.0, 120.0, 300.0, math.inf)
 
 MAX_LABEL_VALUES = 50
 
@@ -49,10 +49,21 @@ class Histogram:
                 self.counts[i] += 1
                 break
 
+    @property
+    def saturated(self) -> bool:
+        """True when observations landed in the unbounded top bucket.
+
+        A saturated quantile is a floor, not a measurement: with a 60s top bucket,
+        1000 requests at 200s and a population that is 94% healthy with a 6% tail at
+        300s BOTH report p95 = 60.0. Reporting that number without saying it is
+        saturated is how a meltdown and a healthy service look identical.
+        """
+        return self.counts[-1] > 0
+
     def quantile(self, q: float) -> float:
         """Bucket-interpolated quantile. Approximate by construction — a histogram
-        cannot give you an exact p99 and reporting one to four decimals implies a
-        precision that is not there."""
+        cannot give you an exact p99, and a value at the top edge means the real
+        answer is at least that (see `saturated`)."""
         if not self.n:
             return 0.0
         target = q * self.n
