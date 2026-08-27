@@ -1,7 +1,7 @@
 [project]
 name = "llm-gateway"
 version = "0.1.0"
-description = "An LLM API gateway that admits requests against a cost it cannot know yet, and refuses to amplify the outages it is meant to absorb."
+description = "An LLM API gateway where admission is a continuous lever, not a bit: max_tokens bounds a request's cost exactly, and the job is choosing where on that bound to sit without amplifying the outages it is meant to absorb."
 requires-python = ">=3.11"
 # Core install runs the whole thing offline: in-memory limiter, deterministic clock,
 # fixture providers. Redis and the HTTP surface are extras, because a gateway you
