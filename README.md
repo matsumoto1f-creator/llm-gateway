@@ -41,7 +41,7 @@ thing throttling them is a constant in their client code.
 gateway reservation      # what reserving the worst case costs you
 gateway clamp            # admission is not one bit
 gateway retry-budget     # why retries should be budgeted in dollars
-gateway outage           # 300 requests through a total primary outage
+gateway outage --requests 300   # 300 requests through a total primary outage
 gateway metrics          # what an LLM gateway must measure differently
 ```
 
@@ -120,7 +120,7 @@ the request died at the provider that was already failing.
 a fraction of successful *requests*. Right shape, wrong unit: in LLM traffic one
 request can cost a thousand times another, so a count-based cap lets the most expensive
 traffic retry hardest — exactly the traffic already straining the provider's token
-limits. Here, $1.00 of successful traffic earns $0.15 of budget, which buys fifty
+limits. Here, $1.00 of successful traffic earns $0.15 of budget, which buys seventy-five
 retries at $0.002 or **zero** at $0.60.
 
 **But the budget is charged only when the attempt is amplification.** This one took a
